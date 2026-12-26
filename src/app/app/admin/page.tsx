@@ -59,7 +59,8 @@ export default async function AdminPage({
       showStats ? prisma.site.count({ where: { status: "ACTIVE", isOffice: false, deletedAt: null } }) : Promise.resolve(0),
       tab === "entries" ? prisma.journey.findMany({
         where: periodFilter,
-        orderBy: { createdAt: "desc" },
+        // By trip date, so an entry added late appears with its own day.
+        orderBy: [{ workDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
         skip: (requestedPage - 1) * size,
         take: size,
         include: {
