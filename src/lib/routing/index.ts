@@ -19,14 +19,14 @@ import "server-only";
 import { prisma } from "../prisma";
 import { memo } from "../cache";
 import { haversineMeters } from "../gps";
-import { routingConfig } from "./config";
-import { routeViaGoogle, routeViaOsrm, type ProviderRoute } from "./providers";
+import { googleModeFor, routingConfig, type RoutingConfig } from "./config";
+import { routeViaGoogleAny, routeViaOsrm, type ProviderRoute } from "./providers";
 import { SAME_POINT_METERS, toLatLng, validateRouteRequest } from "./validate";
 import type { Coordinates, DistanceSource, RouteResult } from "./types";
 
 export * from "./types";
 export { validateRouteRequest, MAX_LEG_KM, SAME_POINT_METERS } from "./validate";
-export { routingConfig } from "./config";
+export { routingConfig, googleModeFor } from "./config";
 
 /**
  * Urban driving is never point-to-point. 1.3 is calibrated to Indian metro
@@ -50,9 +50,21 @@ function round2(n: number): number {
  * Cache key. Direction is part of it on purpose — one-way systems and
  * divided highways make A→B and B→A genuinely different distances.
  */
-export function routeCacheKey(origin: Coordinates, destination: Coordinates): string {
+export function routeCacheKey(origin: Coordinates, destination: Coordinates, namespace = ""): string {
   const r = (n: number) => n.toFixed(CACHE_PRECISION);
-  return `${r(origin.latitude)},${r(origin.longitude)}|${r(destination.latitude)},${r(destination.longitude)}`;
+  const coords = `${r(origin.latitude)},${r(origin.longitude)}|${r(destination.latitude)},${r(destination.longitude)}`;
+  return namespace ? `${namespace}|${coords}` : coords;
+}
+
+/**
+ * Which engine's answers a cache entry holds. OSRM keeps the original
+ * un-prefixed keys (so existing rows still answer for OSRM), Google results get
+ * their own namespace per travel mode. Without this, switching to Google would
+ * keep replaying the old OSRM distances from the cache — the very figures that
+ * disagree with Google Maps.
+ */
+function cacheNamespace(config: RoutingConfig): string {
+  return config.provider === "google" && config.googleApiKey ? `google:${config.googleTravelMode}` : "";
 }
 
 function toResult(route: ProviderRoute, source: DistanceSource): RouteResult {
@@ -88,8 +100,16 @@ const ZERO: RouteResult = {
 export async function calculateRoadDistance(input: {
   origin: Coordinates;
   destination: Coordinates;
+  /**
+   * The trip's transport mode (BIKE | CAR | BUSMETRO …). With Google, Bike
+   * trips are measured on Google's two-wheeler route and everything else on
+   * the car route. Ignored by OSRM, which only has a driving profile.
+   */
+  vehicle?: string | null;
 }): Promise<RouteResult> {
   const { origin, destination } = input;
+  const base = routingConfig();
+  const config: RoutingConfig = { ...base, googleTravelMode: googleModeFor(input.vehicle, base) };
   const check = validateRouteRequest(origin, destination);
 
   if (!check.ok) {
@@ -101,13 +121,19 @@ export async function calculateRoadDistance(input: {
     return estimate(check.straightLineKm);
   }
 
-  return memo(`route:${routeCacheKey(origin, destination)}`, MEMO_TTL_MS, () =>
-    resolveRoute(origin, destination),
+  return memo(
+    `route:${routeCacheKey(origin, destination, cacheNamespace(config))}`,
+    MEMO_TTL_MS,
+    () => resolveRoute(origin, destination, config),
+    // A fallback estimate is never remembered: it used to be replayed from this
+    // memo for 10 minutes, so a retry right after a provider blip got the same
+    // straight-line number instead of asking the provider again.
+    (result) => result.routeAvailable,
   );
 }
 
-async function resolveRoute(origin: Coordinates, destination: Coordinates): Promise<RouteResult> {
-  const key = routeCacheKey(origin, destination);
+async function resolveRoute(origin: Coordinates, destination: Coordinates, config: RoutingConfig): Promise<RouteResult> {
+  const key = routeCacheKey(origin, destination, cacheNamespace(config));
   const straightLineKm = haversineMeters(toLatLng(origin), toLatLng(destination)) / 1000;
 
   const cached = await prisma.distanceCache.findUnique({ where: { key } }).catch(() => null);
@@ -141,14 +167,16 @@ async function resolveRoute(origin: Coordinates, destination: Coordinates): Prom
       .catch(() => {}); // caching is best-effort; never fail a visit over it
   };
 
-  const config = routingConfig();
-  // Providers are tried in order and the first real answer wins. A provider
-  // that throws (timeout, DNS, 5xx) or answers "no route" falls through to the
-  // next one rather than failing the visit.
+  // Providers are tried in order and the first real answer wins. With Google
+  // configured, OSRM is NOT tried unless explicitly allowed
+  // (ROUTING_FALLBACK_OSRM=true): its routes are systematically shorter than
+  // Google's here, so a silent fallback would pay a different, lower distance.
   const attempts: [DistanceSource, () => Promise<ProviderRoute | null>][] =
     config.provider === "google"
-      ? [["GOOGLE", () => routeViaGoogle(origin, destination, config)],
-         ["OSRM", () => routeViaOsrm([origin, destination], config)]]
+      ? [["GOOGLE", () => routeViaGoogleAny(origin, destination, config)],
+         ...(config.allowOsrmFallback
+           ? [["OSRM", () => routeViaOsrm([origin, destination], config)] as [DistanceSource, () => Promise<ProviderRoute | null>]]
+           : [])]
       : config.provider === "osrm"
         ? [["OSRM", () => routeViaOsrm([origin, destination], config)]]
         : [];

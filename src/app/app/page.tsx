@@ -11,15 +11,35 @@ import { legFromName, legToName } from "@/lib/journeyEndpoint";
 import { buildRouteKey } from "@/lib/locationNormalizer";
 import { getVerifiedRouteConfig } from "@/lib/verifiedRoutes";
 import { isUploadConfigured } from "@/lib/storage";
-import { Card, SectionTitle, Empty, SummarySkeleton } from "@/components/ui";
+import { Card, Empty, SummarySkeleton } from "@/components/ui";
 import { NavigateButton } from "@/components/NavigateButton";
 import { DayMap, type DayStop } from "@/components/DayMap";
 import { haversineMeters, isValidCoord } from "@/lib/gps";
-import { ArrowDown, ArrowRight } from "lucide-react";
+import { ArrowDown, ArrowRight, CalendarDays, CalendarRange, MapPinned, Receipt, type LucideIcon } from "lucide-react";
+import { ActiveEmployeeProvider } from "./ActiveEmployee";
 import { CheckinForm } from "./CheckinForm";
 import { MiscExpenses } from "./MiscExpenses";
 import { JourneyBill } from "./JourneyBill";
 import { DistanceCorrection } from "./DistanceCorrection";
+
+/**
+ * A section heading for the Check In page: icon, readable title and an
+ * optional one-line explanation. Replaces the tiny all-caps labels, which made
+ * every section look like a footnote.
+ */
+function SectionHeader({ icon: Icon, title, subtitle }: { icon: LucideIcon; title: string; subtitle?: string }) {
+  return (
+    <div className="mb-4 flex items-start gap-3">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand" aria-hidden>
+        <Icon className="h-5 w-5" />
+      </span>
+      <div className="min-w-0">
+        <h2 className="text-base font-semibold leading-tight">{title}</h2>
+        {subtitle && <p className="mt-0.5 text-xs leading-snug text-muted">{subtitle}</p>}
+      </div>
+    </div>
+  );
+}
 
 /** Keep dates and totals live across midnight and month boundaries. */
 export const dynamic = "force-dynamic";
@@ -40,12 +60,14 @@ async function VisitEntry() {
       : "";
 
   return (
-    <>
-      <Card>
-        <SectionTitle>{t(lang, "logSiteVisit")}</SectionTitle>
-        <p className="text-xs text-muted -mt-2 mb-4">
-          {t(lang, "introFirstTrip", { office: office?.name ?? "the head office" })}
-        </p>
+    // One "who is using this phone" for both forms below.
+    <ActiveEmployeeProvider initialEmployeeId={initialEmployeeId}>
+      <Card className="sm:p-5">
+        <SectionHeader
+          icon={MapPinned}
+          title={t(lang, "logSiteVisit")}
+          subtitle={t(lang, "introShort", { office: office?.name ?? "the head office" })}
+        />
         <CheckinForm
           lang={lang}
           initialEmployeeId={initialEmployeeId}
@@ -61,9 +83,8 @@ async function VisitEntry() {
         />
       </Card>
 
-      <Card>
-        <SectionTitle>{t(lang, "miscExpensesTitle")}</SectionTitle>
-        <p className="text-xs text-muted -mt-2 mb-4">{t(lang, "miscExpensesIntro")}</p>
+      <Card className="sm:p-5">
+        <SectionHeader icon={Receipt} title={t(lang, "miscExpensesTitle")} subtitle={t(lang, "miscExpensesIntro")} />
         <MiscExpenses
           lang={lang}
           initialEmployeeId={initialEmployeeId}
@@ -71,7 +92,7 @@ async function VisitEntry() {
           uploadsEnabled={isUploadConfigured()}
         />
       </Card>
-    </>
+    </ActiveEmployeeProvider>
   );
 }
 
@@ -448,19 +469,19 @@ async function PersonalSummary() {
 export default async function CheckinPage() {
   const lang = await getLanguage();
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <VisitEntry />
 
-      <Card>
-        <SectionTitle>{t(lang, "todaysSummary")}</SectionTitle>
+      <Card className="sm:p-5">
+        <SectionHeader icon={CalendarDays} title={t(lang, "todaysSummary")} />
         <Suspense fallback={<SummarySkeleton />}>
           <TodaySummary />
         </Suspense>
       </Card>
 
-      <Card>
-        <div id="my-entries" className="mb-3 scroll-mt-4 [&>h2]:mb-0">
-          <SectionTitle>{t(lang, "myMonthlySummary")}</SectionTitle>
+      <Card className="sm:p-5">
+        <div id="my-entries" className="scroll-mt-4">
+          <SectionHeader icon={CalendarRange} title={t(lang, "myMonthlySummary")} />
         </div>
         <Suspense fallback={<SummarySkeleton />}>
           <PersonalSummary />

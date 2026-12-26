@@ -1,17 +1,16 @@
 "use client";
 
-import { useEffect, useState, useTransition, useCallback, useMemo } from "react";
+import { useEffect, useId, useRef, useState, useTransition, useCallback, useMemo } from "react";
 import { Loader2, Plus, Pencil, Trash2, Check, X, Receipt, Paperclip } from "lucide-react";
 import { addMiscExpense, updateMiscExpense, deleteMiscExpense, listMiscExpenses } from "@/app/actions/misc";
-import { setActiveEmployee } from "@/app/actions/session";
 import { MISC_CATEGORIES, MISC_CATEGORY_LABEL, type MiscCategory } from "@/lib/enums";
-import { Combobox, type ComboOption } from "@/components/Combobox";
 import { Skeleton } from "@/components/ui";
 import { errorMessage } from "@/lib/errors";
 import { inr, todayKey, cn } from "@/lib/utils";
 import { BillUpload, type BillMetaValue } from "@/components/BillUpload";
 import { BillActions } from "@/components/BillActions";
 import { t, type Lang } from "@/lib/i18n";
+import { useActiveEmployee } from "./ActiveEmployee";
 
 interface Employee { id: string; name: string; designation: string }
 interface ProofFile {
@@ -35,11 +34,19 @@ export function MiscExpenses({
 }: {
   employees: Employee[];
   uploadsEnabled: boolean;
-  /** Restored from the device cookie so a returning user is already selected. */
+  /** Kept for compatibility; the selection now comes from Step 1 (ActiveEmployee). */
   initialEmployeeId?: string;
   lang: Lang;
 }) {
-  const [employeeId, setEmployeeId] = useState(initialEmployeeId);
+  void initialEmployeeId;
+  // The same person chosen in Step 1 of the visit form — no second picker.
+  const { employeeId } = useActiveEmployee();
+  const employeeName = useMemo(
+    () => employees.find((e) => e.id === employeeId)?.name ?? "",
+    [employees, employeeId],
+  );
+  /** Ignore a slow response for someone who is no longer selected. */
+  const currentEmp = useRef(employeeId);
   const [items, setItems] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<Expense | null>(null);
@@ -51,41 +58,35 @@ export function MiscExpenses({
     setLoading(true);
     setLoadError("");
     listMiscExpenses(empId)
-      .then((r) => setItems(r as Expense[]))
-      .catch((e) => { setItems([]); setLoadError(errorMessage(e)); })
-      .finally(() => setLoading(false));
+      .then((r) => { if (currentEmp.current === empId) setItems(r as Expense[]); })
+      .catch((e) => { if (currentEmp.current === empId) { setItems([]); setLoadError(errorMessage(e)); } })
+      .finally(() => { if (currentEmp.current === empId) setLoading(false); });
   }, []);
 
   // Loads this employee's expenses whenever the selection changes. Fetching
   // in response to a changed input is a legitimate effect; `refresh` guards
   // against the empty selection and owns its own loading/error state.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { refresh(employeeId); }, [employeeId, refresh]);
+  useEffect(() => {
+    currentEmp.current = employeeId;
+    // A form open for the previous person must not be saved under the new one.
+    /* eslint-disable react-hooks/set-state-in-effect */
+    setShowForm(false);
+    setEditing(null);
+    refresh(employeeId);
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [employeeId, refresh]);
 
   const total = items.reduce((s, e) => s + e.amount, 0);
 
-  const employeeOptions = useMemo<ComboOption[]>(
-    () => employees.map((e) => ({ value: e.id, label: e.name, sublabel: e.designation })),
-    [employees],
-  );
-
   return (
     <div className="space-y-4">
-      <div>
-        <label className="label" htmlFor="misc-emp">{t(lang, "employee")}</label>
-        <Combobox
-          id="misc-emp"
-          options={employeeOptions}
-          value={employeeId}
-          onChange={(id) => {
-            setEmployeeId(id); setShowForm(false); setEditing(null);
-            void setActiveEmployee(id).catch(() => {});
-          }}
-          placeholder={t(lang, "selectYourName")}
-          searchPlaceholder={t(lang, "searchByName")}
-          emptyMessage={t(lang, "noEmployeeMatch")}
-        />
-      </div>
+      {!employeeId ? (
+        <p className="rounded-md bg-bg px-3 py-4 text-center text-sm text-muted">{t(lang, "miscPickNameFirst")}</p>
+      ) : (
+        <p className="text-sm">
+          {t(lang, "miscForName", { name: employeeName })}
+        </p>
+      )}
 
       {employeeId && (
         <>
@@ -146,7 +147,7 @@ export function MiscExpenses({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="font-medium tabular-nums">{inr(e.amount)}</span>
-                    <button type="button" onClick={() => { setEditing(e); setShowForm(false); }} className="text-muted hover:text-fg" aria-label={t(lang, "editAria")}><Pencil className="h-3.5 w-3.5" /></button>
+                    <button type="button" onClick={() => { setEditing(e); setShowForm(false); }} className="rounded p-1.5 text-muted hover:bg-bg hover:text-fg" aria-label={t(lang, "editAria")}><Pencil className="h-4 w-4" /></button>
                     <DeleteButton id={e.id} employeeId={employeeId} lang={lang} onDone={() => refresh(employeeId)} />
                   </div>
                 </div>
@@ -165,15 +166,29 @@ export function MiscExpenses({
 function DeleteButton({ id, employeeId, lang, onDone }: { id: string; employeeId: string; lang: Lang; onDone: () => void }) {
   const [pending, start] = useTransition();
   const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState("");
   if (confirm) {
     return (
       <span className="flex items-center gap-1">
-        <button type="button" disabled={pending} onClick={() => start(async () => { await deleteMiscExpense(id, employeeId); onDone(); })} className="text-red-600" aria-label={t(lang, "confirmDeleteAria")}><Check className="h-3.5 w-3.5" /></button>
-        <button type="button" onClick={() => setConfirm(false)} className="text-muted" aria-label={t(lang, "cancelAria")}><X className="h-3.5 w-3.5" /></button>
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => start(async () => {
+            // A thrown action inside a transition used to crash the whole page.
+            try { await deleteMiscExpense(id, employeeId); setError(""); onDone(); }
+            catch (e) { setError(errorMessage(e)); }
+          })}
+          className="rounded p-1.5 text-red-600 hover:bg-red-50"
+          aria-label={t(lang, "confirmDeleteAria")}
+        >
+          {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+        </button>
+        <button type="button" onClick={() => { setConfirm(false); setError(""); }} className="rounded p-1.5 text-muted hover:bg-bg" aria-label={t(lang, "cancelAria")}><X className="h-4 w-4" /></button>
+        {error && <span role="alert" className="text-xs text-red-600">{error}</span>}
       </span>
     );
   }
-  return <button type="button" onClick={() => setConfirm(true)} className="text-muted hover:text-red-600" aria-label={t(lang, "deleteAria")}><Trash2 className="h-3.5 w-3.5" /></button>;
+  return <button type="button" onClick={() => setConfirm(true)} className="rounded p-1.5 text-muted hover:bg-bg hover:text-red-600" aria-label={t(lang, "deleteAria")}><Trash2 className="h-4 w-4" /></button>;
 }
 
 function ExpenseForm({
@@ -199,6 +214,8 @@ function ExpenseForm({
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
+  const uid = useId();
+  const fid = (name: string) => `${uid}-${name}`;
 
   const hasExistingBill = !!expense?.billPath && !removeExisting;
   const savedProofCount = (expense?.proofs.length ?? 0) + Number(hasExistingBill);
@@ -252,33 +269,33 @@ function ExpenseForm({
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>
-          <label className="label">{t(lang, "category")}</label>
-          <select className="input" value={category} onChange={(e) => setCategory(e.target.value as MiscCategory)}>
+          <label className="label" htmlFor={fid("category")}>{t(lang, "category")}</label>
+          <select id={fid("category")} className="input" value={category} onChange={(e) => setCategory(e.target.value as MiscCategory)}>
             {MISC_CATEGORIES.map((c) => <option key={c} value={c}>{MISC_CATEGORY_LABEL[c]}</option>)}
           </select>
         </div>
         <div>
-          <label className="label">{t(lang, "date")}</label>
-          <input type="date" className="input" value={workDate} onChange={(e) => setWorkDate(e.target.value)} />
+          <label className="label" htmlFor={fid("date")}>{t(lang, "date")}</label>
+          <input type="date" id={fid("date")} className="input" value={workDate} onChange={(e) => setWorkDate(e.target.value)} />
         </div>
       </div>
       {category === "OTHER" && (
         <div>
-          <label className="label">{t(lang, "customCategory")}</label>
-          <input className="input" placeholder={t(lang, "enterCategoryPlaceholder")} value={customCategory} onChange={(e) => setCustomCategory(e.target.value)} />
+          <label className="label" htmlFor={fid("customCategory")}>{t(lang, "customCategory")}</label>
+          <input id={fid("customCategory")} className="input" placeholder={t(lang, "enterCategoryPlaceholder")} value={customCategory} onChange={(e) => setCustomCategory(e.target.value)} />
         </div>
       )}
       <div>
-        <label className="label">{t(lang, "amount")}</label>
-        <input type="number" min="0" step="0.01" inputMode="decimal" className="input" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        <label className="label" htmlFor={fid("amount")}>{t(lang, "amount")}</label>
+        <input type="number" min="0" step="0.01" inputMode="decimal" id={fid("amount")} className="input" value={amount} onChange={(e) => setAmount(e.target.value)} />
       </div>
       <div>
-        <label className="label">{t(lang, "description")}</label>
-        <input className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t(lang, "optional")} />
+        <label className="label" htmlFor={fid("description")}>{t(lang, "description")}</label>
+        <input id={fid("description")} className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t(lang, "optional")} />
       </div>
       <div>
-        <label className="label">{t(lang, "notes")}</label>
-        <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t(lang, "optional")} />
+        <label className="label" htmlFor={fid("notes")}>{t(lang, "notes")}</label>
+        <input id={fid("notes")} className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t(lang, "optional")} />
       </div>
 
       {/* Bill / attachment */}

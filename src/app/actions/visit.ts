@@ -5,13 +5,14 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { memo } from "@/lib/cache";
 import { computeDistance, haversineMeters } from "@/lib/geo";
+import { MAX_LEG_KM, routingConfig } from "@/lib/routing";
 import { isValidCoord } from "@/lib/geocode";
-import { checkGpsFix, resolveGeofenceRadius, type GpsCheck } from "@/lib/gps";
+import { checkGpsFix, gpsDestinationPoint, resolveGeofenceRadius, type GpsCheck } from "@/lib/gps";
 import { legToAddress, legToName } from "@/lib/journeyEndpoint";
 import { attempt, ok, fail, UserError, type ActionResult } from "@/lib/result";
 import { getSettings } from "@/lib/settings";
 import { isSettingsUnlocked } from "./settings";
-import { purgeBillObject, auditBill } from "./bills";
+import { purgeBillObject, auditBill } from "@/lib/billLifecycle";
 import { todayKey } from "@/lib/utils";
 import { TRAVEL_MODES, visitAmount, type TravelMode } from "@/lib/travel";
 import { compareSubmittedToVerifiedRoute } from "@/lib/verifiedRoutes";
@@ -268,6 +269,8 @@ function gpsCheckMessage(check: GpsCheck, destinationName: string): string {
       return "Your location signal is too weak to confirm where you are. Please move outside or near a window and try again.";
     case "STALE_FIX":
       return "Your location reading has expired. Please check your location again.";
+    case "EXPIRED_VISIT":
+      return "This visit is too old to sync (more than 7 days) or the phone's clock is wrong. Please ask your administrator to add it.";
     case "OUT_OF_RANGE":
       return (
         `You are currently outside the allowed location area. ` +
@@ -361,12 +364,15 @@ function legAmount(
  * calculation is unavailable for saved locations with no coordinates), and is
  * marked MANUAL so it is never mistaken for a measured road route.
  */
-async function computeLeg(from: Point, to: Point, manualDistanceKm: number | undefined) {
+async function computeLeg(from: Point, to: Point, manualDistanceKm: number | undefined, mode: TravelMode) {
   // The route is measured even when a manual figure was typed. It is not used
   // as the distance — the employee's number still wins — but it is what the
   // form shows beside the box and what the tolerance check compares against.
   // Without it a typed distance was unfalsifiable.
-  const measured = await computeDistance({ lat: from.lat, lng: from.lng }, { lat: to.lat, lng: to.lng })
+  // Measured exactly once per leg (this used to run a second time whenever the
+  // first attempt failed).
+  // Measured for the trip's own mode: a Bike trip on Google's bike route.
+  const measured = await computeDistance({ lat: from.lat, lng: from.lng }, { lat: to.lat, lng: to.lng }, mode)
     .catch(() => null);
   const measuredKm = measured?.routeAvailable ? measured.distanceKm : null;
 
@@ -385,8 +391,17 @@ async function computeLeg(from: Point, to: Point, manualDistanceKm: number | und
       measuredKm,
     };
   }
-  const d = measured ?? (await computeDistance({ lat: from.lat, lng: from.lng }, { lat: to.lat, lng: to.lng }));
-  return { ...d, durationMin: d.durationMin as number | null, measuredKm };
+  if (!measured) return null;
+  if (!measured.routeAvailable) {
+    // No road route could be measured. On free OSRM the leg is still saved on
+    // the straight line × 1.3 estimate, labelled HAVERSINE ("Estimated") so an
+    // admin can spot it and scripts/backfill-road-distance.ts can upgrade it.
+    // With Google configured, null: the visit waits for the real route. An
+    // estimate from unusable coordinates is never accepted.
+    const usable = measured.distanceKm > 0 && measured.haversineKm <= MAX_LEG_KM;
+    if (!routingConfig().allowEstimate || !usable) return null;
+  }
+  return { ...measured, durationMin: measured.durationMin as number | null, measuredKm };
 }
 
 /**
@@ -493,6 +508,12 @@ export interface VisitPreview {
   tripNumber: number;
   alreadyHere: boolean;
   /**
+   * True when no road route could be measured for this leg (routing provider
+   * down or unreachable) and no manual distance was entered. `km` and `amount`
+   * are 0. Without a Google key an estimate is normally returned instead.
+   */
+  routeUnavailable?: boolean;
+  /**
    * Previously verified permanent route distance memory, if this route has
    * already been verified and meets the confidence threshold.
    */
@@ -539,7 +560,14 @@ export async function previewVisit(input: Input): Promise<ActionResult<VisitPrev
       });
     }
 
-    const dist = await computeLeg(from, to, manualDistanceKm);
+    const dist = await computeLeg(from, to, manualDistanceKm, mode);
+    if (!dist) {
+      return ok({
+        fromName: from.name, toName: to.name, km: 0, amount: 0,
+        tripNumber: sequence + 1, alreadyHere: false, routeUnavailable: true,
+        originMismatchM: context.originMismatchM,
+      });
+    }
     const effectiveKm = dist.distanceKm;
     let verifiedRouteInfo: VisitPreview["verifiedRoute"] = null;
     const verifiedLookup = await compareSubmittedToVerifiedRoute(from.name, to.name, effectiveKm);
@@ -711,7 +739,14 @@ async function runSyncVisit(input: LogInput): Promise<SyncOutcome> {
   // standing, so it is taken FROM the verified fix rather than from the
   // request body; forged destination coordinates therefore have no effect.
   if (to.locationType === "GPS" && !to.siteId && !to.customLocationId) {
-    to = { ...to, lat: gps.lat, lng: gps.lng };
+    // The point the preview was priced on is reused when the verified fix is
+    // within 30 m of it — the same spot, re-read by a wobbling GPS. The road
+    // distance fetched for the preview is then reused instead of paying Google
+    // a second time for a figure a few metres different. Further away, the
+    // verified fix wins as before.
+    const previewPoint = destination.kind === "GPS" ? { lat: destination.lat, lng: destination.lng } : null;
+    const point = gpsDestinationPoint(previewPoint, { lat: gps.lat, lng: gps.lng });
+    to = { ...to, lat: point.lat, lng: point.lng };
   }
   const radiusM = resolveGeofenceRadius(to.geofenceRadius, settings.geofenceRadius);
   // `visitAt` anchors the freshness rule to when the visit was made, so a
@@ -749,7 +784,17 @@ async function runSyncVisit(input: LogInput): Promise<SyncOutcome> {
     };
   }
 
-  const dist = await computeLeg(from, to, manualDistanceKm);
+  const dist = await computeLeg(from, to, manualDistanceKm, mode);
+  if (!dist) {
+    // Keep the visit on the device and try again later: the GPS proof is
+    // already captured, and saving it now would mean paying a straight-line
+    // estimate. RETRY (not REJECTED) because the employee may no longer be at
+    // the site to log it again.
+    return {
+      status: "RETRY",
+      reason: "Road distance service is temporarily unavailable. Your visit is saved on this device and will sync automatically.",
+    };
+  }
   const verifiedComparison = await compareSubmittedToVerifiedRoute(from.name, to.name, dist.distanceKm);
   const appliedDistance = applyVerifiedRouteDistance(dist.distanceKm, verifiedComparison);
 
@@ -1026,34 +1071,6 @@ export async function undoJourneyReset(employeeId: string): Promise<ActionResult
     revalidatePath("/app");
     return ok();
   }, "undoJourneyReset");
-}
-
-/**
- * Undo today's restart, putting the chain back on the last leg's destination.
- *
- * A restart is a single marker row and nothing else — no leg is altered when
- * one is written, so removing it restores the previous state exactly. This
- * exists because the mistake is silent: an employee taps Restart, and only
- * discovers it was wrong on the NEXT trip, when the starting point reads as the
- * office instead of where they are standing. Before this, undoing it needed
- * database access.
- *
- * Deliberately available for the whole working day rather than for a few
- * seconds after the tap, because that is when the mistake is actually noticed.
- */
-export async function undoResetJourney(employeeId: string): Promise<ActionResult> {
-  return attempt(async () => {
-    if (!employeeId) return fail("Select your name first.");
-    const workDate = todayKey();
-
-    const removed = await prisma.journeyReset.deleteMany({ where: { employeeId, workDate } });
-    if (removed.count === 0) {
-      return fail("There is no restart to undo today.");
-    }
-
-    revalidatePath("/app");
-    return ok();
-  }, "undoResetJourney");
 }
 
 /**

@@ -1,7 +1,9 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { audit } from "@/lib/audit";
+import { hasValidUnlock } from "@/lib/adminUnlock";
+import { EMP_COOKIE } from "@/lib/auth";
+import { cookies } from "next/headers";
 import {
   isUploadConfigured,
   validateBillMeta,
@@ -10,6 +12,7 @@ import {
   createSignedDownloadUrl,
   deleteObject,
 } from "@/lib/storage";
+
 
 export interface UploadTicket {
   path: string;
@@ -48,14 +51,21 @@ export async function requestBillUpload(input: {
  * owning employee and admins (admins may view/download any bill).
  */
 export async function getBillUrl(entity: "misc" | "misc-proof" | "conveyance", id: string): Promise<string> {
-  const path =
+  const row =
     entity === "misc"
-      ? (await prisma.miscellaneousExpense.findUnique({ where: { id }, select: { billPath: true } }))?.billPath
+      ? await prisma.miscellaneousExpense.findUnique({ where: { id }, select: { billPath: true, employeeId: true } })
+          .then((r) => r && { path: r.billPath, employeeId: r.employeeId })
       : entity === "misc-proof"
-        ? (await prisma.miscellaneousExpenseProof.findUnique({ where: { id }, select: { path: true } }))?.path
-      : (await prisma.journey.findUnique({ where: { id }, select: { billPath: true } }))?.billPath;
-  if (!path) throw new Error("No bill attached.");
-  return createSignedDownloadUrl(path, 3600);
+        ? await prisma.miscellaneousExpenseProof.findUnique({ where: { id }, select: { path: true, expense: { select: { employeeId: true } } } })
+            .then((r) => r && { path: r.path, employeeId: r.expense.employeeId })
+        : await prisma.journey.findUnique({ where: { id }, select: { billPath: true, employeeId: true } })
+            .then((r) => r && { path: r.billPath, employeeId: r.employeeId });
+  if (!row?.path) throw new Error("No bill attached.");
+  // Only the employee this device is signed in as, or an unlocked admin, may
+  // mint a link. Previously any caller with a record id got a signed URL.
+  const activeEmployee = (await cookies()).get(EMP_COOKIE)?.value;
+  if (activeEmployee !== row.employeeId && !(await hasValidUnlock())) throw new Error("Not permitted.");
+  return createSignedDownloadUrl(row.path, 3600);
 }
 
 /**
@@ -79,30 +89,6 @@ export async function discardBill(employeeId: string, path: string): Promise<{ o
   ]);
   if (inMisc === 0 && inMiscProof === 0 && inJourney === 0) await deleteObject(path);
   return { ok: true };
-}
-
-/** Internal helper for delete/replace cascades (not a form action wrapper). */
-export async function purgeBillObject(path: string | null | undefined): Promise<void> {
-  if (path) await deleteObject(path);
-}
-
-/** Audit a bill lifecycle event. */
-export async function auditBill(params: {
-  employeeId: string | null;
-  action: "BILL_UPLOAD" | "BILL_REPLACE" | "BILL_DELETE";
-  entity: "MiscellaneousExpense" | "Journey";
-  entityId: string;
-  path: string | null;
-}): Promise<void> {
-  // NOTE: AuditLog.userId is an FK to User — employees are NOT Users in this
-  // app, so the actor is recorded in meta (employeeId), never as userId.
-  await audit({
-    userId: null,
-    action: params.action,
-    entity: params.entity,
-    entityId: params.entityId,
-    meta: { employeeId: params.employeeId, path: params.path },
-  });
 }
 
 /** Whether bill uploads are configured (server env present). */

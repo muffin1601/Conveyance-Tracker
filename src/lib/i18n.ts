@@ -35,6 +35,23 @@ const DICT = {
 
   // ── Page intro ──────────────────────────────────────────────────
   logSiteVisit: { en: "Log Site Visit", hi: "साइट विज़िट दर्ज करें" },
+  introShort: {
+    en: "Your first trip starts from {office}; each next trip starts where the last one ended. Distance and amount are worked out for you.",
+    hi: "आपकी पहली trip {office} से शुरू होती है; हर अगली trip पिछली जगह से। Distance और amount अपने आप निकलता है।",
+  },
+  step1Title: { en: "Your name", hi: "आपका नाम" },
+  step2Title: { en: "Where are you?", hi: "आप कहाँ हैं?" },
+  step3Title: { en: "How did you travel?", hi: "आप कैसे आए?" },
+  step4Title: { en: "Confirm you're at the location", hi: "पुष्टि करें कि आप वहीं हैं" },
+  tripSummaryTitle: { en: "This trip", hi: "यह trip" },
+  youWillBePaid: { en: "Conveyance", hi: "Conveyance" },
+  miscForName: { en: "Expenses for {name}", hi: "{name} के खर्चे" },
+  miscPickNameFirst: {
+    en: "Select your name in Step 1 above to add and see your expenses.",
+    hi: "खर्चे दर्ज करने और देखने के लिए ऊपर Step 1 में अपना नाम चुनें।",
+  },
+  waitingReason: { en: "Why waiting", hi: "क्यों रुकी है" },
+  attemptsSoFar: { en: "{n} tries so far", hi: "अब तक {n} कोशिश" },
   introFirstTrip: {
     en: "Your first trip starts from {office} by default (a different starting point can be set for you in Settings). After that, each visit starts from your last destination. Distance & amount are calculated automatically.",
     hi: "आपकी पहली trip डिफ़ॉल्ट रूप से {office} से शुरू होती है (Settings में आपके लिए अलग starting point सेट किया जा सकता है)। उसके बाद, हर visit आपकी पिछली जगह से शुरू होगी। Distance और amount अपने आप निकल जाएगा।",
@@ -232,6 +249,19 @@ const DICT = {
   // network, or a straight-line estimate used because routing was unreachable.
   roadDistance: { en: "Road distance", hi: "सड़क दूरी" },
   estimatedDistance: { en: "Estimated (no route)", hi: "अनुमानित (रूट नहीं मिला)" },
+  routeUnavailable: {
+    en: "The road distance can't be measured right now, so no amount is shown. You can still log this visit — it will be priced with the real road distance as soon as the distance service is back.",
+    hi: "अभी सड़क की दूरी नहीं निकल पा रही, इसलिए राशि नहीं दिखाई गई। आप विज़िट फिर भी दर्ज कर सकते हैं — दूरी सेवा वापस आते ही असली सड़क दूरी से राशि जुड़ जाएगी।",
+  },
+  routeUnavailableManual: {
+    en: "Or tick “Enter distance manually” above if you know the distance.",
+    hi: "या अगर आपको दूरी पता है तो ऊपर “दूरी खुद डालें” चुनें।",
+  },
+  retryDistance: { en: "Try again", hi: "फिर से कोशिश करें" },
+  gpsFixExpired: {
+    en: "Your location check is more than 10 minutes old. Please check your location again before logging.",
+    hi: "आपकी लोकेशन जांच 10 मिनट से पुरानी है। दर्ज करने से पहले लोकेशन फिर से जांचें।",
+  },
   enterDistanceAbove: { en: "Enter the distance above to see the fare.", hi: "किराया देखने के लिए ऊपर दूरी डालें।" },
   alreadyHere: { en: "You are already at this location — pick a different destination.", hi: "आप पहले से यहीं हैं — कोई और जगह चुनें।" },
   logThisVisit: { en: "Log This Visit", hi: "यह Visit दर्ज करें" },

@@ -9,6 +9,10 @@ import { notify } from "@/lib/audit";
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
+  // Fail closed in production: without a secret anyone could trigger the job.
+  if (!secret && process.env.NODE_ENV === "production") {
+    return NextResponse.json({ error: "CRON_SECRET is not configured" }, { status: 401 });
+  }
   if (secret && req.headers.get("authorization") !== `Bearer ${secret}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

@@ -30,7 +30,10 @@ export function PinGate({
       try {
         const r = await unlockSettings(pin);
         if (r.ok) router.refresh();
-        else {
+        else if (r.error) {
+          setFailure(r.error); // e.g. locked out after too many attempts
+          setPin("");
+        } else {
           setErr(true);
           setPin("");
         }

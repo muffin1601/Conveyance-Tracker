@@ -5,12 +5,21 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/**
+ * ₹ amount exactly as it is paid. Whole rupees print without decimals
+ * ("₹61"); anything else prints its paise ("₹60.88"). Previously every amount
+ * was rounded to the rupee, so the screen could show ₹61 for a leg stored —
+ * and exported — as ₹60.88.
+ */
 export function inr(amount: number): string {
+  const paise = Math.round(amount * 100);
+  const whole = paise % 100 === 0;
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
-    maximumFractionDigits: 0,
-  }).format(amount);
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  }).format(paise / 100);
 }
 
 export function km(value: number): string {

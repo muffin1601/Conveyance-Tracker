@@ -39,14 +39,33 @@ export function isOnline(): boolean {
  *  idempotency key makes that harmless. */
 let inFlight: Promise<SyncSummary> | null = null;
 
+/** One follow-up drain, queued behind a running one. */
+let followUp: Promise<SyncSummary> | null = null;
+
 export function syncPendingVisits(): Promise<SyncSummary> {
-  if (inFlight) return inFlight;
+  if (inFlight) {
+    // A drain already running listed the queue BEFORE a visit queued just now,
+    // so returning it would neither deliver the new visit nor report on it.
+    // Run exactly one more drain once it finishes.
+    followUp ??= inFlight.then(() => { followUp = null; return syncPendingVisits(); });
+    return followUp;
+  }
   inFlight = drain().finally(() => { inFlight = null; });
   return inFlight;
 }
 
 /** How many records one drain will attempt, so a long queue cannot stall the UI. */
 const BATCH = 10;
+
+/**
+ * After this many transient failures (backoff caps at 30 min, so roughly a
+ * day) a visit stops retrying on its own and is shown as needing attention —
+ * still kept on the device, never deleted. Without a cap a deterministic
+ * server fault retried forever with no way for the employee to see why.
+ */
+export const MAX_RETRY_ATTEMPTS = 40;
+const GAVE_UP_MESSAGE =
+  "This visit could not be synced after many attempts. It is still saved on this phone — please show it to your administrator.";
 
 async function drain(): Promise<SyncSummary> {
   if (!isOnline()) return { ...EMPTY, skippedOffline: true };
@@ -63,10 +82,25 @@ async function drain(): Promise<SyncSummary> {
   }
 
   const summary: SyncSummary = { synced: 0, pending: 0, rejected: 0, skippedOffline: false };
+  /** Employees whose earlier visit must retry — their later visits wait for it. */
+  const blocked = new Set<string>();
+
+  /** A transient failure: retry later, or give up visibly once over the cap. */
+  const retryOrGiveUp = async (visit: QueuedVisit, message?: string) => {
+    blocked.add(visit.employeeId);
+    if (visit.attempts + 1 >= MAX_RETRY_ATTEMPTS) {
+      await markRejected(visit.clientVisitId, GAVE_UP_MESSAGE, visit.attempts).catch(() => {});
+      summary.rejected++;
+      return;
+    }
+    await markRetry(visit.clientVisitId, visit.attempts, message).catch(() => {});
+    summary.pending++;
+  };
 
   // Sequential on purpose: legs chain to one another, so their order is part
   // of the data. Parallel syncing would scramble a day's journey.
   for (const visit of due) {
+    if (blocked.has(visit.employeeId)) continue; // keep this employee's order
     // Guard: a record missing required fields cannot be delivered and will
     // crash the whole drain loop if we let it through. Permanently reject it
     // so the employee sees a clear message instead of a silent loop.
@@ -100,8 +134,7 @@ async function drain(): Promise<SyncSummary> {
       // The request never completed: offline mid-drain, a dropped connection,
       // a 500 from the edge. The visit stays exactly where it is.
       console.warn("[visitSync] delivery failed, will retry", e);
-      await markRetry(visit.clientVisitId, visit.attempts).catch(() => {});
-      summary.pending++;
+      await retryOrGiveUp(visit);
       // If the connection has gone, stop rather than burning the whole batch.
       if (!isOnline()) { summary.skippedOffline = true; break; }
       continue;
@@ -114,8 +147,7 @@ async function drain(): Promise<SyncSummary> {
       await markRejected(visit.clientVisitId, outcome.reason, visit.attempts).catch(() => {});
       summary.rejected++;
     } else {
-      await markRetry(visit.clientVisitId, visit.attempts, outcome.reason).catch(() => {});
-      summary.pending++;
+      await retryOrGiveUp(visit, outcome.reason);
     }
   }
 

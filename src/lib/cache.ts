@@ -23,7 +23,13 @@ const store = new Map<string, Entry<unknown>>();
 /** De-duplicates concurrent misses so a cold cache never fans out. */
 const inflight = new Map<string, Promise<unknown>>();
 
-export async function memo<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
+export async function memo<T>(
+  key: string,
+  ttlMs: number,
+  load: () => Promise<T>,
+  /** Return false to hand the value back without remembering it. */
+  shouldCache: (value: T) => boolean = () => true,
+): Promise<T> {
   const hit = store.get(key);
   if (hit && hit.expiresAt > Date.now()) return hit.value as T;
 
@@ -32,7 +38,7 @@ export async function memo<T>(key: string, ttlMs: number, load: () => Promise<T>
 
   const promise = load()
     .then((value) => {
-      store.set(key, { value, expiresAt: Date.now() + ttlMs });
+      if (shouldCache(value)) store.set(key, { value, expiresAt: Date.now() + ttlMs });
       return value;
     })
     .finally(() => { inflight.delete(key); });

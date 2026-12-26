@@ -77,3 +77,72 @@ export async function routeViaGoogle(
   if (el?.status !== "OK" || !el.distance || !el.duration) return null;
   return { distanceMeters: el.distance.value, durationSeconds: el.duration.value };
 }
+
+interface GoogleRoutesResponse {
+  routes?: { distanceMeters?: number; duration?: string }[];
+}
+
+/**
+ * Google Routes API (computeRoutes) — the API Google offers to new projects
+ * since the Distance Matrix API became "legacy" (March 2025). Same road
+ * network and the same default route as the Google Maps app, which is what
+ * employees and admins check a trip against.
+ *
+ * TRAFFIC_UNAWARE: the route a trip is paid on must not change with the time of
+ * day it was logged, and it is the cheaper ("Essentials") billing tier.
+ * Returns null when Google answers but finds no route; throws on HTTP/network
+ * failure so the caller can decide what happens next.
+ */
+export async function routeViaGoogleRoutes(
+  origin: Coordinates,
+  destination: Coordinates,
+  config: RoutingConfig = routingConfig(),
+): Promise<ProviderRoute | null> {
+  if (!config.googleApiKey) return null;
+  const point = (c: Coordinates) => ({ location: { latLng: { latitude: c.latitude, longitude: c.longitude } } });
+  const res = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+    method: "POST",
+    cache: "no-store",
+    signal: AbortSignal.timeout(config.timeoutMs),
+    headers: {
+      "Content-Type": "application/json",
+      "X-Goog-Api-Key": config.googleApiKey,
+      // Ask only for what is stored — Google bills by the fields requested.
+      "X-Goog-FieldMask": "routes.distanceMeters,routes.duration",
+    },
+    body: JSON.stringify({
+      origin: point(origin),
+      destination: point(destination),
+      travelMode: config.googleTravelMode,
+      routingPreference: "TRAFFIC_UNAWARE",
+      units: "METRIC",
+    }),
+  });
+  if (!res.ok) throw new Error(`Google Routes responded ${res.status}`);
+  const data = (await res.json()) as GoogleRoutesResponse;
+  const route = data?.routes?.[0];
+  if (!route || typeof route.distanceMeters !== "number") return null;
+  const seconds = Number.parseFloat(String(route.duration ?? "0").replace(/s$/, ""));
+  return { distanceMeters: route.distanceMeters, durationSeconds: Number.isFinite(seconds) ? seconds : 0 };
+}
+
+/**
+ * Google, whichever API this key has enabled: the Routes API first, then the
+ * legacy Distance Matrix for older projects. Throws only if both fail.
+ */
+export async function routeViaGoogleAny(
+  origin: Coordinates,
+  destination: Coordinates,
+  config: RoutingConfig = routingConfig(),
+): Promise<ProviderRoute | null> {
+  try {
+    const route = await routeViaGoogleRoutes(origin, destination, config);
+    if (route) return route;
+  } catch (routesError) {
+    // Legacy Distance Matrix only supports car routing.
+    if (config.googleTravelMode !== "DRIVE") throw routesError;
+    return routeViaGoogle(origin, destination, config);
+  }
+  return config.googleTravelMode === "DRIVE" ? routeViaGoogle(origin, destination, config) : null;
+}
+

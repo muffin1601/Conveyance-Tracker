@@ -142,9 +142,11 @@ export interface VerifiedLocation {
 }
 
 export function VerifyLocation({
-  lang, destinationName, target, locationRadius, companyRadius, enforceRange = true,
+  lang, destinationName, target, locationRadius, companyRadius, enforceRange = true, hideTitle = false,
   disabled, onChange,
 }: {
+  /** The surrounding form already shows a numbered step heading. */
+  hideTitle?: boolean;
   lang: Lang;
   destinationName: string;
   /** The selected location's stored coordinates — null when it has none. */
@@ -265,11 +267,13 @@ export function VerifyLocation({
         (phase === "outside" || phase === "denied" || phase === "noCoords") && "border-amber-500/40 bg-amber-500/5",
       )}
     >
-      <div className="flex items-center gap-2 text-sm font-medium">
-        <LocateFixed className="h-4 w-4 shrink-0 text-brand" />
-        <span className="min-w-0 flex-1 break-words">{t(lang, "stepVerify")}</span>
-      </div>
-      <p className="mt-1 text-xs leading-snug text-muted">{t(lang, "verifyIntro")}</p>
+      {!hideTitle && (
+        <div className="flex items-center gap-2 text-sm font-medium">
+          <LocateFixed className="h-4 w-4 shrink-0 text-brand" />
+          <span className="min-w-0 flex-1 break-words">{t(lang, "stepVerify")}</span>
+        </div>
+      )}
+      <p className={cn("text-xs leading-snug text-muted", !hideTitle && "mt-1")}>{t(lang, "verifyIntro")}</p>
 
       <div className="mt-3">
         {busy && (

@@ -39,7 +39,7 @@ export function EmployeeFilter({
   }
 
   return (
-    <label className="flex items-center gap-2 text-sm">
+    <label className="flex min-w-0 max-w-full items-center gap-2 text-sm">
       <span className="inline-flex items-center gap-1.5 text-muted">
         {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Users className="h-3.5 w-3.5" />}
         Employee
@@ -51,7 +51,7 @@ export function EmployeeFilter({
         placeholder="All employees"
         searchPlaceholder="Search staff…"
         emptyMessage="No employee matches that search."
-        className="w-56"
+        className="w-56 min-w-0 max-w-[calc(100vw-8rem)]"
       />
     </label>
   );

@@ -206,3 +206,38 @@ export function checkGpsFix(
   }
   return { code: "OK", distanceM, radiusM: radius, accuracyM: Math.round(fix.accuracy) };
 }
+
+/**
+ * How close the confirmed (Step 4) fix must be to the point the preview was
+ * priced on for that preview point to be reused. GPS wobbles 10–20 m between
+ * two readings taken seconds apart by a phone that has not moved; 30 m is
+ * inside that noise and well inside every site radius (minimum 50 m).
+ */
+export const PREVIEW_POINT_REUSE_M = 30;
+
+/**
+ * The point a GPS-destination trip is measured to.
+ *
+ * The preview was priced to `previewPoint` (from "Use Current GPS"); the visit
+ * is authorised by `fix` (Step 4), a second reading a few seconds later. When
+ * the two are within PREVIEW_POINT_REUSE_M, the preview point is used so the
+ * already-fetched road distance is reused instead of asking Google again for
+ * a figure a few metres different. Otherwise the verified fix wins, as before.
+ *
+ * Safe against a forged preview point: it is only ever accepted when it sits
+ * within 30 m of the server-verified fix.
+ */
+export function gpsDestinationPoint(
+  previewPoint: LatLng | null | undefined,
+  fix: LatLng,
+  maxM = PREVIEW_POINT_REUSE_M,
+): LatLng {
+  if (
+    previewPoint &&
+    isValidCoord(previewPoint.lat, previewPoint.lng) &&
+    haversineMeters(previewPoint, fix) <= maxM
+  ) {
+    return { lat: previewPoint.lat, lng: previewPoint.lng };
+  }
+  return { lat: fix.lat, lng: fix.lng };
+}

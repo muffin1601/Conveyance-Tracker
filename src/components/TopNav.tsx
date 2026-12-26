@@ -31,7 +31,7 @@ export function TopNav({ lang }: { lang: Lang }) {
       <div className="max-w-6xl mx-auto w-full px-4 md:px-8 flex items-center justify-between gap-2">
         {/* The tab row scrolls within itself on a narrow phone rather than
             pushing the page wider than the screen. */}
-        <div className="flex min-w-0 gap-1 overflow-x-auto">
+        <div className="flex min-w-0 gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {TABS.map((tab) => {
             // Rewrites can make the browser pathname differ from the server's
             // initial route. Keep the first client render identical to SSR.

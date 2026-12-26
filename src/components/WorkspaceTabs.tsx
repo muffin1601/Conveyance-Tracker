@@ -22,7 +22,7 @@ export function WorkspaceTabs({ tabs, value, param = "tab" }: { tabs: WorkspaceT
     start(() => router.push(`?${next.toString()}`));
   }
   return (
-    <nav className="overflow-x-auto border-b" aria-label="Page sections">
+    <nav className="overflow-x-auto overflow-y-hidden border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Page sections">
       <div role="tablist" className="flex min-w-max gap-1">
         {tabs.map((tab) => {
           const active = tab.id === value;

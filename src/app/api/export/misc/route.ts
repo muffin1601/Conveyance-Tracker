@@ -1,13 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { csvCell } from "@/lib/csv";
 import { isSettingsUnlocked } from "@/app/actions/settings";
 import { monthKey } from "@/lib/utils";
 import { MISC_CATEGORY_LABEL, type MiscCategory } from "@/lib/enums";
 
-function csvCell(v: unknown): string {
-  const s = String(v ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
 
 /**
  * Optional per-employee scope (?employee=<id>), so an admin can download one

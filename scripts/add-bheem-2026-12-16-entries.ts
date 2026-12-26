@@ -62,7 +62,7 @@ async function main() {
         vehicleType: "BIKE", amount, loginAt: last?.loginAt ?? null, clientVisitId: `${KEY}${i}`,
       };
       const row = await tx.journey.create({ data });
-      await tx.auditLog.create({ data: { action: "CREATE", entity: "Journey", entityId: row.id, meta: JSON.stringify({ source: "admin-journey-script", ...data }) } });
+      await tx.auditLog.create({ data: { action: "CREATE", entity: "Journey", entityId: row.id, meta: JSON.stringify({ ...data }) } });
     }
   }, { isolationLevel: "Serializable", maxWait: 10000, timeout: 20000 });
 

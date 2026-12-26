@@ -1,12 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { csvCell } from "@/lib/csv";
 import { isSettingsUnlocked } from "@/app/actions/settings";
 import { monthKey } from "@/lib/utils";
 
-function csvCell(v: unknown): string {
-  const s = String(v ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
 
 /**
  * Combined per-employee-per-day report: conveyance total, miscellaneous total

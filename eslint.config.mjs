@@ -5,7 +5,7 @@ import typescript from "eslint-config-next/typescript";
 // with an `npm run lint` script that could not run at all. This restores
 // linting on the standard flat-config ESLint CLI.
 const config = [
-  { ignores: [".next/**", "node_modules/**", "public/**"] },
+  { ignores: [".next/**", ".next-dev/**", "node_modules/**", "public/**", "video/**"] },
   ...coreWebVitals,
   ...typescript,
   {

@@ -208,13 +208,34 @@ export async function listUnsynced(): Promise<QueuedVisit[]> {
  */
 const SYNCING_STALE_MS = 2 * 60_000;
 
-/** Unsynced records whose backoff has elapsed. */
+/**
+ * Unsynced records whose backoff has elapsed — without ever letting an
+ * employee's later visit overtake an earlier one.
+ *
+ * The server chains each leg from the employee's last STORED leg, so delivery
+ * order is part of the data. Previously a visit still backing off was simply
+ * filtered out and the next one went ahead: A (Office→Site1) waits, B
+ * (Site1→Site2) syncs first and is priced Office→Site2, then A lands as
+ * Site2→Site1. Both distances and both amounts wrong. Now the first visit that
+ * is not yet due blocks that employee's later visits. FAILED records are
+ * terminal (the server refused them, so they will never exist there) and do
+ * not block.
+ */
+export function selectDue(unsynced: QueuedVisit[], now = Date.now()): QueuedVisit[] {
+  const blocked = new Set<string>();
+  const due: QueuedVisit[] = [];
+  for (const v of unsynced) {
+    if (v.status === "FAILED") continue;
+    const inFlight = v.status === "SYNCING" && now - (v.lastAttemptAt ?? 0) <= SYNCING_STALE_MS;
+    if (v.nextAttemptAt > now || inFlight) { blocked.add(v.employeeId); continue; }
+    if (blocked.has(v.employeeId)) continue;
+    due.push(v);
+  }
+  return due;
+}
+
 export async function listDue(now = Date.now()): Promise<QueuedVisit[]> {
-  return (await listUnsynced()).filter((v) => {
-    if (v.nextAttemptAt > now) return false;
-    if (v.status !== "SYNCING") return true;
-    return now - (v.lastAttemptAt ?? 0) > SYNCING_STALE_MS;
-  });
+  return selectDue(await listUnsynced(), now);
 }
 
 async function update(id: string, patch: Partial<QueuedVisit>): Promise<void> {

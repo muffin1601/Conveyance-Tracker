@@ -226,7 +226,7 @@ export function AdminVisits({
         <p className="mb-3 rounded-md border border-red-500/30 bg-red-500/10 p-2.5 text-sm text-red-600">{error}</p>
       )}
       {shown.length === 0 ? (
-        <Empty>No entries this month.</Empty>
+        <Empty>{visits.length === 0 ? "No entries this month." : "No entries match your search or filter."}</Empty>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -279,7 +279,7 @@ export function AdminVisits({
                     )}
                     {v.submittedDistanceKm != null && !v.distanceUpdated && (
                       <span className="block text-[11px] font-medium text-emerald-700">
-                        Auto-corrected from {km(v.submittedDistanceKm)} km using verified route
+                        Auto-corrected from {km(v.submittedDistanceKm)} using verified route
                       </span>
                     )}
                     {v.verifiedRouteMatch === "EXCEEDS" && v.submittedDistanceKm == null && (

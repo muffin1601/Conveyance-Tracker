@@ -21,8 +21,9 @@ export function LanguageToggle({ lang }: { lang: Lang }) {
     if (pending) return;
     const next: Lang = lang === "en" ? "hi" : "en";
     start(async () => {
-      await setLanguage(next);
-      router.refresh();
+      // Offline or a server hiccup must not crash the page over a language switch.
+      try { await setLanguage(next); router.refresh(); }
+      catch (e) { console.warn("[LanguageToggle] could not switch language", e); }
     });
   }
 

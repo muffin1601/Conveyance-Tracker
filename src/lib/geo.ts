@@ -30,11 +30,12 @@ export interface DistanceResult {
  * fields that visit/journey actions and the DistanceCache columns already use,
  * so there is exactly one distance for a leg no matter which caller asked.
  */
-export async function computeDistance(a: LatLng, b: LatLng): Promise<DistanceResult> {
+export async function computeDistance(a: LatLng, b: LatLng, vehicle?: string | null): Promise<DistanceResult> {
   const haversineKm = haversineMeters(a, b) / 1000;
   const route = await calculateRoadDistance({
     origin: { latitude: a.lat, longitude: a.lng },
     destination: { latitude: b.lat, longitude: b.lng },
+    vehicle,
   });
   return {
     distanceKm: route.distanceKm,

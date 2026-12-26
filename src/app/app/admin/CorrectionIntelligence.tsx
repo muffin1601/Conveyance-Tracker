@@ -497,7 +497,7 @@ export function CorrectionIntelligence({
       </div>
 
       {/* ── Sub Navigation Tabs ── */}
-      <div className="flex border-b border-border/60">
+      <div className="flex overflow-x-auto border-b border-border/60 [&>button]:shrink-0">
         <button
           type="button"
           onClick={() => setActiveSubTab("memory")}

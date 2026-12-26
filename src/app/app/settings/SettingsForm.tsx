@@ -34,8 +34,8 @@ export function SettingsForm({ settings, section = "general" }: { settings: Comp
 
   function lock() {
     start(async () => {
-      await lockSettings();
-      router.refresh();
+      try { await lockSettings(); router.refresh(); }
+      catch (e) { setErr(errorMessage(e)); }
     });
   }
 

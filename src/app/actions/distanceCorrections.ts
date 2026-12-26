@@ -10,9 +10,8 @@ import { buildBillPath, createSignedDownloadUrl, createSignedUploadUrl, isUpload
 import { distanceDifference, DISTANCE_CORRECTION_CONFIG } from "@/lib/distanceCorrection";
 import { haversineMeters } from "@/lib/gps";
 import { isSettingsUnlocked } from "./settings";
-import { computeLegAmount } from "@/lib/conveyance";
+import { repriceLeg } from "@/lib/travel";
 import { getSettings } from "@/lib/settings";
-import type { VehicleType } from "@/lib/enums";
 import { isRedundantVerifiedRouteCorrection } from "@/lib/verifiedRouteMath";
 
 import {
@@ -130,11 +129,6 @@ export async function submitDistanceCorrection(input: z.infer<typeof request>) {
   return { ok: true as const, status: created.status };
 }
 
-export async function getDistanceCorrectionImage(id: string) {
-  const row = await prisma.distanceCorrection.findUnique({ where: { id }, select: { screenshotPath: true, employeeId: true } });
-  if (!row) throw new Error("Correction not found."); return createSignedDownloadUrl(row.screenshotPath, 600);
-}
-
 /** Opens evidence for its owner, or for an administrator with the existing PIN gate. */
 export async function getCorrectionScreenshot(id: string) {
   const row = await prisma.distanceCorrection.findUnique({ where: { id }, select: { screenshotPath: true, employeeId: true } });
@@ -208,10 +202,10 @@ export async function reviewDistanceCorrection(input: {
         }
 
         if (input.decision === "APPROVED") {
-          const vehicleType = correction.journey.vehicleType as VehicleType;
-          const amount = ["BIKE", "CAR"].includes(vehicleType)
-            ? computeLegAmount(final!, vehicleType, settings!.rates)
-            : correction.journey.amount;
+          // Same per-km rule as a freshly logged leg. Previously only Bike and
+          // Car were re-priced, so a corrected Bus/Metro leg kept the amount of
+          // its OLD distance. Actual-fare Bus/Metro legs keep their fare.
+          const amount = repriceLeg(correction.journey, final!, settings!.rates);
           await tx.journey.update({
             where: { id: correction.journey.id },
             data: { distanceKm: final!, amount, distanceUpdated: true, distanceUpdatedAt: reviewedAt },

@@ -35,6 +35,9 @@ export function ConnectionStatus({
   // Nothing outstanding and the connection is fine: show the smallest possible
   // acknowledgement rather than a banner nobody needs to read.
   const quiet = online && pending.length === 0 && rejected.length === 0 && !justSynced;
+  // Nothing to say: say nothing. A permanent "You're online" bar was the first
+  // thing on the page and carried no information.
+  if (quiet && !syncing) return null;
 
   return (
     <div className="space-y-2">
@@ -81,18 +84,28 @@ export function ConnectionStatus({
           their own work is safe rather than having to trust a number. The
           count repeats here because offline the line above is given over to
           the reassurance, which is the more important thing to read first. */}
-      {pending.length > 0 && !quiet && (
+      {pending.length > 0 && !online && (
         <p className="px-1 text-xs font-medium text-muted">{pendingLabel}</p>
       )}
       {pending.length > 0 && !quiet && (
         <ul className="space-y-1 px-1 text-xs text-muted">
           {pending.slice(0, 4).map((v) => (
-            <li key={v.clientVisitId} className="flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-              <span className="min-w-0 flex-1 truncate">{v.destinationName}</span>
-              <span className="shrink-0 tabular-nums">
-                {new Date(v.visitAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
-              </span>
+            <li key={v.clientVisitId}>
+              <div className="flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                <span className="min-w-0 flex-1 truncate">{v.destinationName}</span>
+                <span className="shrink-0 tabular-nums">
+                  {new Date(v.visitAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
+                </span>
+              </div>
+              {/* Why it is still waiting — e.g. the distance service is down —
+                  instead of leaving the employee to guess it is their internet. */}
+              {online && v.lastMessage && (
+                <p className="ml-3 mt-0.5 leading-snug">
+                  {v.lastMessage}
+                  {v.attempts > 1 ? ` (${t(lang, "attemptsSoFar", { n: String(v.attempts) })})` : ""}
+                </p>
+              )}
             </li>
           ))}
           {pending.length > 4 && <li className="pl-3">+{pending.length - 4}</li>}

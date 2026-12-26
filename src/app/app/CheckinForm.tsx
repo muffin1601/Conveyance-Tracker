@@ -18,6 +18,7 @@ import { Combobox, type ComboOption } from "@/components/Combobox";
 import { NavigateButton } from "@/components/NavigateButton";
 import { VerifyLocation, type VerifiedLocation } from "./VerifyLocation";
 import { ConnectionStatus } from "./ConnectionStatus";
+import { useActiveEmployee } from "./ActiveEmployee";
 import { useVisitQueue } from "@/hooks/useVisitQueue";
 import { enqueueVisit, newVisitId, type QueuedDestination } from "@/lib/offlineQueue";
 import { isOnline, syncPendingVisits } from "@/lib/visitSync";
@@ -26,6 +27,7 @@ import { useRouter } from "next/navigation";
 import type { TravelMode } from "@/lib/travel";
 // Type-only module: safe in a client component, no provider code is pulled in.
 import { isRoadDistance } from "@/lib/routing/types";
+import { GPS_FIX_MAX_AGE_MS } from "@/lib/gps";
 import { cn, inr, km } from "@/lib/utils";
 import { errorMessage } from "@/lib/errors";
 import { t, type Lang, type DictKey } from "@/lib/i18n";
@@ -69,6 +71,11 @@ type Dest =
   | { kind: "CUSTOM"; customLocationId: string; hasCoords: boolean }
   | { kind: "GPS"; lat: number; lng: number; name: string; address?: string };
 
+/** True when a GPS fix is too old for the server to accept (1 min safety margin). */
+function fixIsStale(capturedAt: number): boolean {
+  return Date.now() - capturedAt > GPS_FIX_MAX_AGE_MS - 60_000;
+}
+
 interface Preview {
   fromName: string; toName: string; km: number; amount: number;
   durationMin?: number | null; source?: string;
@@ -79,6 +86,8 @@ interface Preview {
   /** Metres between this leg's stated origin and where the last trip actually ended. */
   originMismatchM?: number | null;
   tripNumber: number; alreadyHere: boolean;
+  /** No road route could be measured — nothing is priced on a straight-line guess. */
+  routeUnavailable?: boolean;
   verifiedRoute?: {
     isVerified: boolean;
     verifiedDistanceKm: number;
@@ -105,7 +114,10 @@ export function CheckinForm({
   /** Company-wide geofence radius (Settings) — used where a location has none. */
   companyRadius: number;
 }) {
-  const [employeeId, setEmployeeId] = useState(initialEmployeeId);
+  // Shared with the Miscellaneous Expenses section (see ActiveEmployee.tsx).
+  // `initialEmployeeId` seeds the provider on the server-rendered page.
+  void initialEmployeeId;
+  const { employeeId, setEmployeeId } = useActiveEmployee();
   const [myLocations, setMyLocations] = useState<CustomLoc[]>([]);
   const [journey, setJourney] = useState<JourneyState | null>(null);
   const [journeyLoading, setJourneyLoading] = useState(false);
@@ -156,24 +168,33 @@ export function CheckinForm({
   // Returns what it fetched (not just void) so callers like doReset can read
   // the just-refreshed origin instead of quoting a hardcoded office name —
   // origin varies per employee now, so that name would often be wrong.
+  // The employee these loads are for. Switching A→B quickly used to let A's
+  // slower responses land last and show A's starting point and saved
+  // locations under B's name.
+  const currentEmp = useRef(employeeId);
+  // Declared before the load effect below, so it runs first on each change.
+  useEffect(() => { currentEmp.current = employeeId; }, [employeeId]);
+
   const refreshJourney = useCallback(async (empId: string): Promise<JourneyState | null> => {
     if (!empId) { setJourney(null); return null; }
     setJourneyLoading(true);
     try {
       const j = await getJourneyState(empId);
-      setJourney(j);
+      if (currentEmp.current === empId) setJourney(j);
       return j;
     } catch {
-      setJourney(null); // the summary is supplementary — never block logging
+      if (currentEmp.current === empId) setJourney(null); // supplementary — never block logging
       return null;
     } finally {
-      setJourneyLoading(false);
+      if (currentEmp.current === empId) setJourneyLoading(false);
     }
   }, []);
 
   const refreshLocations = useCallback((empId: string) => {
     if (!empId) { setMyLocations([]); return; }
-    listMyLocations(empId).then(setMyLocations).catch(() => setMyLocations([]));
+    listMyLocations(empId)
+      .then((locs) => { if (currentEmp.current === empId) setMyLocations(locs); })
+      .catch(() => { if (currentEmp.current === empId) setMyLocations([]); });
   }, []);
 
   // Both loads are independent — fire them together rather than in sequence.
@@ -287,10 +308,10 @@ export function CheckinForm({
     setMsg(null);
     setFieldError(null);
     setUseManual(false);
-    setManualKm("");
+    setManualKm(""); setManualReason("");
     setFare("");
     setVerified(null);
-  }, [lang, router]);
+  }, [lang, router, setEmployeeId]);
 
   const destForApi = useCallback((d: Dest) => {
     if (d.kind === "SITE") return { kind: "SITE" as const, siteId: d.siteId };
@@ -302,10 +323,14 @@ export function CheckinForm({
   // Previously this fired a server round-trip on every keystroke of the fare
   // and distance fields; each one resolved a route and could take seconds.
   const previewSeq = useRef(0);
+  /** Bumped by the "Try again" button to re-request a failed measurement. */
+  const [previewNonce, setPreviewNonce] = useState(0);
   useEffect(() => {
     // Nothing to price yet. The clearing of any previous estimate is done by
     // the selection handlers, so this effect never writes state on the way out.
-    if (!employeeId || !dest || manualPendingInput) return;
+    // The sequence is still bumped, so a request already in flight for the
+    // previous inputs cannot land afterwards and resurrect an old amount.
+    if (!employeeId || !dest || manualPendingInput) { previewSeq.current++; return; }
 
     const seq = ++previewSeq.current;
     const timer = setTimeout(() => {
@@ -356,6 +381,7 @@ export function CheckinForm({
     // Reconnecting is a reason to fetch the estimate that was skipped while
     // offline, so the fare appears without the user touching anything.
     queue.online,
+    previewNonce,
   ]);
 
   // ── Submit ────────────────────────────────────────────────────────────
@@ -389,6 +415,14 @@ export function CheckinForm({
     if (!verified) {
       release();
       return setMsg({ ok: false, text: t(lang, "verifyBeforeLogging") });
+    }
+    // The server only accepts a fix taken within 10 minutes of the visit
+    // (lib/gps.ts GPS_FIX_MAX_AGE_MS). A check done on arrival and a tap after
+    // a long meeting used to queue a visit that was then permanently rejected.
+    if (fixIsStale(verified.fix.capturedAt)) {
+      release();
+      setVerified(null);
+      return setMsg({ ok: false, text: t(lang, "gpsFixExpired") });
     }
     if (useManual && !(manualKmNum > 0)) {
       release(); setFieldError("manualKm");
@@ -455,7 +489,7 @@ export function CheckinForm({
 
       // The form is done either way — the visit is recorded.
       if (rememberValue) remember(rememberValue);
-      setDest(null); setFare(""); setManualKm(""); setUseManual(false); setPreview(null);
+      setDest(null); setFare(""); setManualKm(""); setManualReason(""); setUseManual(false); setPreview(null);
       setVerified(null);
       queue.refresh();
 
@@ -485,7 +519,10 @@ export function CheckinForm({
         // individual visit in the status strip, which is where it belongs.
         setMsg(null);
       } else {
-        setMsg({ ok: true, text: t(lang, "visitSavedOffline") });
+        // Online but the server asked us to retry (e.g. the distance service
+        // is down). Saying "when internet is available" was wrong here; the
+        // reason is shown against the waiting visit above.
+        setMsg({ ok: true, text: t(lang, isOnline() ? "visitSavedWillSync" : "visitSavedOffline") });
       }
       queue.refresh();
       await refreshJourney(employeeId);
@@ -505,7 +542,7 @@ export function CheckinForm({
       try {
         const r = await undoJourneyReset(employeeId);
         if (!r.ok) { setMsg({ ok: false, text: r.error }); return; }
-        setDest(null); setPreview(null); setUseManual(false); setManualKm(""); setVerified(null);
+        setDest(null); setPreview(null); setUseManual(false); setManualKm(""); setManualReason(""); setVerified(null);
         const refreshed = await refreshJourney(employeeId);
         setMsg({ ok: true, text: t(lang, "resetUndoneMsg", { from: refreshed?.fromName ?? officeName }) });
       } catch (e) {
@@ -521,7 +558,7 @@ export function CheckinForm({
       try {
         const r = await resetJourney(employeeId);
         if (!r.ok) { setMsg({ ok: false, text: r.error }); return; }
-        setDest(null); setPreview(null); setUseManual(false); setManualKm(""); setVerified(null);
+        setDest(null); setPreview(null); setUseManual(false); setManualKm(""); setManualReason(""); setVerified(null);
         const refreshed = await refreshJourney(employeeId);
         setMsg({ ok: true, text: t(lang, "journeyRestartedMsg", { from: refreshed?.fromName ?? officeName }) });
       } catch (e) {
@@ -628,9 +665,9 @@ export function CheckinForm({
         onChanged={queue.refresh}
       />
 
-      {/* ── Who ─────────────────────────────────────────────────────── */}
+      {/* ── Step 1: who ─────────────────────────────────────────────── */}
       <div>
-        <label className="label" htmlFor="emp">{t(lang, "stepName")}</label>
+        <StepHeader n={1} done={!!employeeId} htmlFor="emp" title={t(lang, "step1Title")} />
         <Combobox
           id="emp"
           options={employeeOptions}
@@ -760,7 +797,7 @@ export function CheckinForm({
 
           {/* ── Where ─────────────────────────────────────────────────── */}
           <div>
-            <label className="label" htmlFor="dest">{t(lang, "stepLocation")}</label>
+            <StepHeader n={2} done={!!dest} htmlFor="dest" title={t(lang, "step2Title")} />
             {dest?.kind === "GPS" ? (
               <div className="flex items-start gap-2 rounded-md border border-brand/30 bg-brand/5 p-2.5 text-sm">
                 <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
@@ -814,9 +851,124 @@ export function CheckinForm({
             />
           )}
 
-          {/* ── Step 3: compulsory location verification ─────────────── */}
+          {/* ── Mode of transport ───────────────────────────────────────── */}
+          <div role="group" aria-labelledby="step3-title">
+            <StepHeader n={3} done={!!dest} id="step3-title" title={t(lang, "step3Title")} />
+            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+              {MODES.map((m) => (
+                <button
+                  type="button"
+                  key={m.key}
+                  aria-pressed={mode === m.key}
+                  onClick={() => setMode(m.key)}
+                  className={cn(
+                    "rounded-lg border p-3 text-center transition sm:p-4",
+                    mode === m.key ? "border-brand bg-brand/10 ring-1 ring-brand" : "bg-surface hover:bg-bg",
+                  )}
+                >
+                  <m.Icon className={cn("mx-auto h-6 w-6", mode === m.key ? "text-brand" : "text-muted")} />
+                  <div className="mt-1.5 text-sm font-medium">{t(lang, m.labelKey)}</div>
+                  <div className="text-xs text-muted">
+                    {m.key === "BUSMETRO"
+                      ? `₹${rates[m.key]}${t(lang, "perKm")} ${t(lang, "orActual")}`
+                      : `₹${rates[m.key]}${t(lang, "perKm")}`}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {mode === "BUSMETRO" && (
+            <div>
+              <label className="label" htmlFor="fare">{t(lang, "actualFare")}</label>
+              <input
+                id="fare"
+                type="number"
+                min="0"
+                step="1"
+                inputMode="decimal"
+                aria-invalid={fareInvalid || fieldError === "fare" || undefined}
+                className={cn("input", (fareInvalid || fieldError === "fare") && "border-red-500")}
+                placeholder={t(lang, "leaveBlankAutoCalc")}
+                value={fare}
+                onChange={(e) => { setFare(e.target.value); setFieldError(null); }}
+              />
+              {fareInvalid && <p className="mt-1 text-xs text-red-600">{t(lang, "leaveBlankAutoCalc")}</p>}
+            </div>
+          )}
+
+          {/* Manual distance — for GPS/custom legs when auto-calc is unavailable */}
+          {dest && dest.kind !== "SITE" && (
+            <div className="rounded-md border p-3">
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={useManual}
+                  onChange={(e) => {
+                    setUseManual(e.target.checked);
+                    setFieldError(null);
+                    setPreview(null);
+                    setPreviewError(null);
+                  }}
+                />
+                {t(lang, "enterDistanceManually")}
+              </label>
+              {useManual && (
+                <>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    inputMode="decimal"
+                    aria-label={t(lang, "distanceInKm")}
+                    aria-invalid={manualInvalid || fieldError === "manualKm" || undefined}
+                    className={cn("input mt-2", (manualInvalid || fieldError === "manualKm") && "border-red-500")}
+                    placeholder={t(lang, "distanceInKm")}
+                    value={manualKm}
+                    onChange={(e) => { setManualKm(e.target.value); setFieldError(null); }}
+                  />
+                  {manualInvalid && <p className="mt-1 text-xs text-red-600">{t(lang, "enterDistanceValid")}</p>}
+
+                  {/* What the roads actually say. Shown whenever the leg could be
+                      routed, so a typed number is a considered choice rather than
+                      the only figure on screen. */}
+                  {preview?.measuredKm != null && (
+                    <p className="mt-1 text-xs text-muted">
+                      {t(lang, "weMeasured", { km: km(preview.measuredKm) })}
+                    </p>
+                  )}
+
+                  {/* Past the tolerance the difference has to be explained. The
+                      employee's number is still what gets paid — this only records
+                      why, so a reviewer is not left guessing months later. */}
+                  {preview?.manualNeedsReason && (
+                    <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2">
+                      <p className="text-xs text-amber-700">
+                        {t(lang, "manualReasonPrompt", { km: km(preview.measuredKm ?? 0) })}
+                      </p>
+                      <input
+                        type="text"
+                        maxLength={200}
+                        aria-label={t(lang, "manualReasonLabel")}
+                        aria-invalid={fieldError === "manualReason" || undefined}
+                        className={cn("input mt-2 text-sm", fieldError === "manualReason" && "border-red-500")}
+                        placeholder={t(lang, "manualReasonPlaceholder")}
+                        value={manualReason}
+                        onChange={(e) => { setManualReason(e.target.value); setFieldError(null); }}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* ── Step 4: compulsory location verification ─────────────── */}
           {dest && (
+            <div>
+            <StepHeader n={4} done={!!verified} title={t(lang, "step4Title")} />
             <VerifyLocation
+              hideTitle
               lang={lang}
               destinationName={destLabel ?? t(lang, "destination")}
               target={destCoords}
@@ -826,125 +978,14 @@ export function CheckinForm({
               disabled={pending}
               onChange={setVerified}
             />
+            </div>
           )}
         </>
       )}
 
-      {/* ── Mode of transport ───────────────────────────────────────── */}
-      <div>
-        <label className="label">{t(lang, "modeOfTransport")}</label>
-        <div className="grid grid-cols-3 gap-3">
-          {MODES.map((m) => (
-            <button
-              type="button"
-              key={m.key}
-              aria-pressed={mode === m.key}
-              onClick={() => setMode(m.key)}
-              className={cn(
-                "rounded-lg border p-4 text-center transition",
-                mode === m.key ? "border-brand bg-brand/10" : "hover:bg-bg",
-              )}
-            >
-              <m.Icon className={cn("mx-auto h-6 w-6", mode === m.key ? "text-brand" : "text-muted")} />
-              <div className="mt-1.5 text-sm font-medium">{t(lang, m.labelKey)}</div>
-              <div className="text-xs text-muted">
-                {m.key === "BUSMETRO"
-                  ? `₹${rates[m.key]}${t(lang, "perKm")} ${t(lang, "orActual")}`
-                  : `₹${rates[m.key]}${t(lang, "perKm")}`}
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {mode === "BUSMETRO" && (
-        <div>
-          <label className="label" htmlFor="fare">{t(lang, "actualFare")}</label>
-          <input
-            id="fare"
-            type="number"
-            min="0"
-            step="1"
-            inputMode="decimal"
-            aria-invalid={fareInvalid || fieldError === "fare" || undefined}
-            className={cn("input", (fareInvalid || fieldError === "fare") && "border-red-500")}
-            placeholder={t(lang, "leaveBlankAutoCalc")}
-            value={fare}
-            onChange={(e) => { setFare(e.target.value); setFieldError(null); }}
-          />
-          {fareInvalid && <p className="mt-1 text-xs text-red-600">{t(lang, "leaveBlankAutoCalc")}</p>}
-        </div>
-      )}
-
-      {/* Manual distance — for GPS/custom legs when auto-calc is unavailable */}
-      {dest && dest.kind !== "SITE" && (
-        <div className="rounded-md border p-3">
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={useManual}
-              onChange={(e) => {
-                setUseManual(e.target.checked);
-                setFieldError(null);
-                setPreview(null);
-                setPreviewError(null);
-              }}
-            />
-            {t(lang, "enterDistanceManually")}
-          </label>
-          {useManual && (
-            <>
-              <input
-                type="number"
-                min="0"
-                step="0.1"
-                inputMode="decimal"
-                aria-label={t(lang, "distanceInKm")}
-                aria-invalid={manualInvalid || fieldError === "manualKm" || undefined}
-                className={cn("input mt-2", (manualInvalid || fieldError === "manualKm") && "border-red-500")}
-                placeholder={t(lang, "distanceInKm")}
-                value={manualKm}
-                onChange={(e) => { setManualKm(e.target.value); setFieldError(null); }}
-              />
-              {manualInvalid && <p className="mt-1 text-xs text-red-600">{t(lang, "enterDistanceValid")}</p>}
-
-              {/* What the roads actually say. Shown whenever the leg could be
-                  routed, so a typed number is a considered choice rather than
-                  the only figure on screen. */}
-              {preview?.measuredKm != null && (
-                <p className="mt-1 text-xs text-muted">
-                  {t(lang, "weMeasured", { km: km(preview.measuredKm) })}
-                </p>
-              )}
-
-              {/* Past the tolerance the difference has to be explained. The
-                  employee's number is still what gets paid — this only records
-                  why, so a reviewer is not left guessing months later. */}
-              {preview?.manualNeedsReason && (
-                <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2">
-                  <p className="text-xs text-amber-700">
-                    {t(lang, "manualReasonPrompt", { km: km(preview.measuredKm ?? 0) })}
-                  </p>
-                  <input
-                    type="text"
-                    maxLength={200}
-                    aria-label={t(lang, "manualReasonLabel")}
-                    aria-invalid={fieldError === "manualReason" || undefined}
-                    className={cn("input mt-2 text-sm", fieldError === "manualReason" && "border-red-500")}
-                    placeholder={t(lang, "manualReasonPlaceholder")}
-                    value={manualReason}
-                    onChange={(e) => { setManualReason(e.target.value); setFieldError(null); }}
-                  />
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
       {/* ── Live estimate ───────────────────────────────────────────── */}
       {employeeId && dest && !preview?.alreadyHere && (
-        <div className="rounded-md border bg-bg p-3 text-sm">
+        <div className="rounded-lg border bg-bg p-3 text-sm sm:p-4">
           {previewOffline ? (
             <div className="flex items-start gap-2 text-muted">
               <CloudOff className="mt-0.5 h-4 w-4 shrink-0" />
@@ -959,41 +1000,70 @@ export function CheckinForm({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{previewError}</span>
             </div>
-          ) : preview ? (
-            <div className={cn("transition-opacity", previewing && "opacity-50")}>
-              <div className="flex items-center gap-2 font-medium">
-                <span className="truncate">{preview.fromName}</span>
-                <ArrowDown className="h-3.5 w-3.5 shrink-0 -rotate-90 text-muted" />
-                <span className="truncate">{preview.toName}</span>
+          ) : preview?.routeUnavailable ? (
+            // Never a straight-line guess: say plainly that the road distance is
+            // not available, offer a retry, and let the visit be logged anyway.
+            <div className="flex items-start gap-2 text-amber-700" role="status">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-1">
+                <p>{t(lang, "routeUnavailable")}</p>
+                {dest.kind !== "SITE" && !useManual && <p>{t(lang, "routeUnavailableManual")}</p>}
+                <button
+                  type="button"
+                  className="btn-ghost px-2 py-1 text-xs"
+                  disabled={previewing}
+                  onClick={() => { setPreview(null); setPreviewNonce((n) => n + 1); }}
+                >
+                  {previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  {t(lang, "retryDistance")}
+                </button>
               </div>
-              <div className="mt-1 grid grid-cols-2 gap-3">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">{t(lang, "distance")}</div>
-                  <div className="tabular-nums">{km(preview.km)}</div>
+            </div>
+          ) : preview ? (
+            <div className={cn("transition-opacity", previewing && "opacity-50")} aria-live="polite">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                {t(lang, "tripSummaryTitle")}
+              </div>
+              {/* Full place names — never truncated, so the employee can be
+                  sure which two places the amount is for. */}
+              <ol className="mt-2 space-y-1.5">
+                <li className="flex items-start gap-2.5">
+                  <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full border-2 border-muted" aria-hidden />
+                  <span className="min-w-0 break-words text-muted">{preview.fromName}</span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-brand" aria-hidden />
+                  <span className="min-w-0 break-words font-semibold">{preview.toName}</span>
+                </li>
+              </ol>
+              <dl className="mt-3 grid grid-cols-2 gap-2">
+                <div className="rounded-md border bg-surface p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted">{t(lang, "distance")}</dt>
+                  <dd className="mt-0.5 text-xl font-semibold tabular-nums sm:text-2xl">{km(preview.km)}</dd>
                   {/* Which kind of number this is. A routed distance and a
                       straight-line estimate must never look the same. */}
-                  {preview.source && preview.km > 0 && (
-                    <div className="text-[11px] text-muted">
-                      {preview.source === "VERIFIED_ROUTE"
+                  <dd className="mt-0.5 text-[11px] leading-snug text-muted">
+                    {preview.source && preview.km > 0
+                      ? preview.source === "VERIFIED_ROUTE"
                         ? t(lang, "verifiedRouteDistanceSource")
-                        : isRoadDistance(preview.source)
-                          ? t(lang, "roadDistance")
-                          : t(lang, "estimatedDistance")}
-                    </div>
-                  )}
+                        : preview.source === "MANUAL"
+                          ? t(lang, "manualEntry")
+                          : isRoadDistance(preview.source)
+                            ? t(lang, "roadDistance")
+                            : t(lang, "estimatedDistance")
+                      : null}
+                    {preview.durationMin ? ` · ~${preview.durationMin} min` : ""}
+                  </dd>
                 </div>
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">{t(lang, "fare")}</div>
-                  <div className="font-medium tabular-nums text-brand">{inr(preview.amount)}</div>
+                <div className="rounded-md border border-brand/25 bg-brand/5 p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted">{t(lang, "youWillBePaid")}</dt>
+                  <dd className="mt-0.5 text-xl font-semibold tabular-nums text-brand sm:text-2xl">{inr(preview.amount)}</dd>
+                  <dd className="mt-0.5 text-[11px] leading-snug text-muted">
+                    {t(lang, MODES.find((m) => m.key === mode)?.labelKey ?? "bike")}
+                    {useActual ? "" : ` · ₹${rates[mode]}${t(lang, "perKm")}`}
+                  </dd>
                 </div>
-              </div>
-              {(preview.durationMin || preview.source === "MANUAL") && (
-                <p className="mt-1 text-xs text-muted">
-                  {preview.durationMin ? `~${preview.durationMin} min` : ""}
-                  {preview.durationMin && preview.source === "MANUAL" ? " · " : ""}
-                  {preview.source === "MANUAL" ? t(lang, "manualEntry") : ""}
-                </p>
-              )}
+              </dl>
 
               {/* ── Verified Route Memory & Discrepancy Alert ── */}
               {preview.verifiedRoute?.isVerified && (
@@ -1070,6 +1140,9 @@ export function CheckinForm({
         </div>
       )}
 
+      {/* Shown once a name is chosen — a large disabled button on an empty
+          form read as "something is broken". */}
+      {employeeId && (
       <button
         onClick={submit}
         disabled={!canSubmit}
@@ -1082,12 +1155,43 @@ export function CheckinForm({
             ? t(lang, "logVerifiedVisit")
             : t(lang, "logThisVisit")}
       </button>
+      )}
       {employeeId && dest && !verified && !pending && (
         <p className="-mt-3 text-center text-xs text-muted">{t(lang, "verifyBeforeLogging")}</p>
       )}
 
       {/* ── Today's trip timeline ───────────────────────────────────── */}
     </div>
+  );
+}
+
+/**
+ * A numbered step heading: a circle that turns into a tick once the step is
+ * complete, so the employee can see at a glance what is left to do.
+ */
+function StepHeader({
+  n, title, done, htmlFor, id,
+}: {
+  n: number;
+  title: string;
+  done: boolean;
+  htmlFor?: string;
+  id?: string;
+}) {
+  const Tag = htmlFor ? "label" : "div";
+  return (
+    <Tag htmlFor={htmlFor} id={id} className="mb-2 flex items-center gap-2.5 text-sm font-semibold">
+      <span
+        aria-hidden
+        className={cn(
+          "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold tabular-nums transition",
+          done ? "bg-green-600 text-white" : "bg-brand/10 text-brand",
+        )}
+      >
+        {done ? <Check className="h-3.5 w-3.5" strokeWidth={3} /> : n}
+      </span>
+      <span>{title}</span>
+    </Tag>
   );
 }
 

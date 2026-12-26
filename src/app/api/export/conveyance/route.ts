@@ -1,15 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { csvCell } from "@/lib/csv";
 import { isSettingsUnlocked } from "@/app/actions/settings";
 import { fmtDate, fmtTime, loginTimestamp, monthKey } from "@/lib/utils";
 import { legFromAddress, legFromName, legToAddress, legToName } from "@/lib/journeyEndpoint";
 import { distanceSourceLabel } from "@/lib/routing/types";
 import { LOCATION_TYPE_LABEL, LOCATION_TYPES, type LocationType } from "@/lib/enums";
 
-function csvCell(v: unknown): string {
-  const s = String(v ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
 
 /**
  * Optional per-employee scope (?employee=<id>), so an admin can download one

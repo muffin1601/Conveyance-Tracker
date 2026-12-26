@@ -72,7 +72,7 @@ async function main() {
     if (now.length !== existing.length) throw new Error("Day changed before save.");
     for (const entry of data) {
       const row = await tx.journey.create({ data: entry });
-      await tx.auditLog.create({ data: { action: "CREATE", entity: "Journey", entityId: row.id, meta: JSON.stringify({ source: "admin-journey-script", ...entry }) } });
+      await tx.auditLog.create({ data: { action: "CREATE", entity: "Journey", entityId: row.id, meta: JSON.stringify({ ...entry }) } });
     }
   }, { isolationLevel: "Serializable", maxWait: 10000, timeout: 20000 });
 

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { MISC_CATEGORIES } from "@/lib/enums";
 import { isSettingsUnlocked } from "./settings";
-import { purgeBillObject, auditBill } from "./bills";
+import { purgeBillObject, auditBill } from "@/lib/billLifecycle";
 
 export async function listMiscExpenses(employeeId: string, workDate?: string) {
   if (!employeeId) return [];

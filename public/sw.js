@@ -1,5 +1,7 @@
 // Watcon Tracker service worker — app-shell caching + offline fallback.
-const CACHE = "watcon-v2";
+// v3: purges v2, which stored admin/settings pages (all-staff amounts and the
+// admin PIN) in Cache Storage on shared phones.
+const CACHE = "watcon-v3";
 const SHELL = ["/", "/app", "/offline", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
@@ -61,7 +63,10 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((res) => {
-          cachePut(request, res);
+          // Only the public shell is kept for offline use. Admin and Settings
+          // pages carry every employee's amounts and the admin PIN, and must
+          // never outlive the browser session in Cache Storage.
+          if (SHELL.includes(url.pathname)) cachePut(request, res);
           return res;
         })
         .catch(() => caches.match(request).then((r) => r || caches.match("/offline"))),
